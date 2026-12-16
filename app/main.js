@@ -42,6 +42,7 @@ const {
   whisperLanguage,
 } = require("./languages");
 const { LocalCommands, folders, programs, validate } = require("./commands");
+const { windowsApps, openWindowsApp } = require("./windows-apps");
 const Live = require("./realtime");
 const { Gemini } = require("./gemini");
 const LocalVision = require("./local-vision");
@@ -207,6 +208,10 @@ const guard = new Guard({
       locale,
       display: shared(),
       globalKeys: !driver.gnome,
+      onVisible: (visible) => {
+        ui("review", visible);
+        visibility.review(visible);
+      },
       onShortcut: () => {
         keyboard = true;
       },
@@ -650,6 +655,8 @@ async function openProgram(name) {
     return;
   }
   if (linux) return driver.launch(name);
+  if (process.platform === "win32" && windowsApps.includes(name))
+    return openWindowsApp(name);
   const target = programs[name][mac ? 0 : 1];
   if (mac) await promisify(execFile)("/usr/bin/open", ["-a", target]);
   else if (target.endsWith(".exe"))
@@ -875,7 +882,10 @@ async function execute(steps, localOnly, resolveStep) {
         },
       });
     else if (a === "type" && process.platform === "win32")
-      await typeWindowsText(s.text, driver, check, delay);
+      await typeWindowsText(s.text, driver, check, (ms) => {
+        if (!localOnly && token === epoch) live?.typingPause?.(ms);
+        return delay(ms);
+      });
     else if (a === "type") {
       for (const chunk of linux && !driver.gnome
         ? [s.text]
@@ -931,13 +941,14 @@ function connect() {
   }[mode];
   let settled;
   function prepare() {
-    if (visibility.park()) {
+    if (!reviewing() && visibility.park()) {
       tray.setToolTip(voice ? listeningTip() : tr("Opensky · Working"));
       settled = delay(55);
     }
   }
   return (live = new Client(key, {
     prepare,
+    tr,
     provider: mode,
     model: modelSettings(config, providerEnv)[mode],
     ...(mode === "custom" ? { baseUrl: config.customBaseUrl } : {}),

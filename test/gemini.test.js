@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { setImmediate: flush } = require("node:timers/promises");
 const { Gemini } = require("../app/gemini");
+const { typeWindowsText } = require("../app/input-guard");
 const {
   defaults,
   saveConfig,
@@ -336,6 +337,60 @@ test("an invalid later call prevents the entire group from running", async (t) =
   assert.match(errors[0], /Unsupported action/);
   assert.equal(ws.readyState, 3);
 });
+test("Windows typing pauses spare the live deadline only during input", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const text = "x".repeat(5000);
+  const steps = [{ action: "type", text }];
+  for (const provider of ["gemini", "routerlive"]) {
+    let typed = 0;
+    const { bot, errors } = setup(t, provider, {
+      act: ([step]) => {
+        const { signal } = bot.turn.controller;
+        return typeWindowsText(
+          step.text,
+          { active: () => 1n, type: () => typed++ },
+          () => signal.throwIfAborted(),
+          (ms) => {
+            bot.typingPause(ms);
+            t.mock.timers.tick(ms);
+          },
+        );
+      },
+    });
+    await start(bot);
+    await bot.ask("write");
+    await bot.receive({ calls: [{ ...call, args: { steps } }] });
+    assert.equal(typed, text.length);
+    t.mock.timers.tick(29999);
+    assert.deepEqual(errors, []);
+    t.mock.timers.tick(1);
+    assert.match(errors[0], /timed out/);
+  }
+});
+
+test("a stalled action gets only the typing pause already incurred", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stalled = Promise.withResolvers();
+  const { bot, errors } = setup(t, "gemini", {
+    act: () => {
+      bot.typingPause(15);
+      return stalled.promise;
+    },
+  });
+  await start(bot);
+  await bot.ask("write");
+  t.mock.timers.tick(29000);
+  const steps = [{ action: "type", text: "x".repeat(5000) }];
+  const pending = bot.receive({ calls: [{ ...call, args: { steps } }] });
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(14);
+  assert.deepEqual(errors, []);
+  t.mock.timers.tick(1);
+  assert.match(errors[0], /timed out/);
+  stalled.resolve();
+  await pending;
+});
+
 test("tool cancellation aborts in-flight work and late tool feedback", async (t) => {
   let release;
   const { bot, cancelled, errors } = setup(t, "gemini", {
@@ -498,6 +553,24 @@ test("a DNS failure does not suggest changing the API key", async (t) => {
     message:
       "Could not resolve the Gemini Live server. Check your network and DNS.",
   });
+});
+test("Gemini Live reports handshake timeouts without exposing the URL", async (t) => {
+  for (const provider of ["gemini", "routerlive"]) {
+    for (const code of [undefined, "ETIMEDOUT"]) {
+      const { bot } = setup(t, provider);
+      const pending = bot.voiceReady();
+      const socket = bot.ws;
+      const error = code
+        ? Object.assign(Error(socket.url), { code })
+        : Error("Opening handshake has timed out");
+      socket.emit("error", error);
+      await assert.rejects(pending, {
+        message: "Gemini Live connection timed out.",
+      });
+      assert.equal(socket.readyState, 3);
+      assert.deepEqual(socket.sent, []);
+    }
+  }
 });
 test("connection errors never echo upstream data or API keys", async (t) => {
   const { bot } = setup(t);

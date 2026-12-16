@@ -13,46 +13,6 @@ const {
 
 const point = (x, y = 0) => ({ x, y });
 
-test("Windows typing paces Unicode code points and checks before each one", async () => {
-  const events = [];
-  const driver = { active: () => 1, type: (c) => events.push(c) };
-  const check = () => events.push("check");
-  const delay = (ms) => events.push(ms);
-  await typeWindowsText("A中\n", driver, check, delay);
-  assert.deepEqual(events, [
-    "check",
-    "A",
-    15,
-    "check",
-    "中",
-    15,
-    "check",
-    "\n",
-    15,
-  ]);
-  events.length = 0;
-  await typeWindowsText("🚀B", driver, check, delay);
-  assert.deepEqual(events, ["check", "🚀", 60, "check", "B", 60]);
-});
-
-test("Windows typing stops before sending text to a different window", async () => {
-  let target = 1;
-  const typed = [];
-  await assert.rejects(
-    typeWindowsText(
-      "ab",
-      { active: () => target, type: (c) => typed.push(c) },
-      () => {},
-      async () => {
-        await new Promise(setImmediate);
-        target++;
-      },
-    ),
-    /You took control/,
-  );
-  assert.deepEqual(typed, ["a"]);
-});
-
 test("Windows gamepad state cannot masquerade as typing or mask real keys", () => {
   const held = new Set();
   const state = (vk) => (held.has(vk) ? -32768 : 0);
@@ -66,6 +26,65 @@ test("Windows gamepad state cannot masquerade as typing or mask real keys", () =
   assert.equal(
     windowsTyping(() => 1),
     false,
+  );
+});
+
+test("Windows types one Unicode code point per turn with a fresh check", async () => {
+  const text = "hello 123\n你好";
+  const events = [];
+  await typeWindowsText(
+    text + "🌐!A",
+    { active: () => 1n, type: (value) => events.push(value) },
+    () => events.push("check"),
+    (ms) => events.push(ms),
+  );
+  assert.deepEqual(events, [
+    ...[...text].flatMap((c) => ["check", c, 15]),
+    ...["🌐", "!", "A"].flatMap((c) => ["check", c, 100]),
+  ]);
+});
+
+test("Stop or takeover during a Windows typing pause prevents further input", async () => {
+  for (const reason of ["Cancelled", "You took control"]) {
+    const typed = [];
+    const driver = { active: () => 1n, type: (value) => typed.push(value) };
+    let stopped = false;
+    const check = async () => {
+      if (stopped) throw Error(reason);
+    };
+    await assert.rejects(
+      typeWindowsText("abc", driver, check, async () => {
+        await Promise.resolve();
+        stopped = true;
+      }),
+      { message: reason },
+    );
+    assert.deepEqual(typed, ["a"]);
+  }
+});
+
+test("Windows never sends the rest of a string to another window", async () => {
+  for (const next of [2n, null]) {
+    const typed = [];
+    let active = 1n;
+    const driver = { active: () => active, type: (value) => typed.push(value) };
+    await assert.rejects(
+      typeWindowsText(
+        "abc",
+        driver,
+        () => {},
+        () => {
+          active = next;
+        },
+      ),
+      /target changed/,
+    );
+    assert.deepEqual(typed, ["a"]);
+  }
+  const missing = { active: () => null, type: assert.fail };
+  await assert.rejects(
+    typeWindowsText("abc", missing, () => {}, assert.fail),
+    /target changed/,
   );
 });
 

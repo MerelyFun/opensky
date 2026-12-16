@@ -70,17 +70,19 @@ function windowsTyping(held) {
   return !windowsKeys(held).next().done;
 }
 
-// Notepad can repeat the last VK_PACKET when a burst arrives before it
-// processes the previous character. Keep each Unicode code point together.
+// Notepad can repeat the last VK_PACKET character in a burst. Give the
+// receiving window time to process each code point, including surrogate pairs.
 async function typeWindowsText(text, driver, check, delay) {
   const target = driver.active();
-  // With emoji, even subsequent plain letters can take longer to process.
-  const interval = /[\u{10000}-\u{10ffff}]/u.test(text) ? 60 : 15;
+  let interval = 15;
   for (const character of text) {
     await check();
     if (!target || driver.active() !== target)
-      throw Error("Paused · You took control");
-    driver.type(character);
+      throw Error("Paused · The target changed. Ask again.");
+    await driver.type(character);
+    // After a surrogate pair, Notepad can drop even the plain letters
+    // that follow. A longer pause on just the emoji isn't enough.
+    if (character.length === 2) interval = 100;
     await delay(interval);
   }
 }

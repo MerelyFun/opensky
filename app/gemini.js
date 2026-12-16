@@ -145,6 +145,13 @@ class Gemini {
       ws.on("error", (error) => {
         if (!current()) return;
         // The socket URL may contain a key. Never display the raw error.
+        // ws emits a code-less handshake timeout before the setup timer fires.
+        if (
+          !opened &&
+          (error?.code === "ETIMEDOUT" ||
+            error?.message === "Opening handshake has timed out")
+        )
+          return fail("Gemini Live connection timed out.");
         switch (error?.code) {
           case "ECONNRESET":
             if (retry && !opened) return retryHandshake();
@@ -257,12 +264,24 @@ class Gemini {
     this.deadline(turn);
     return turn;
   }
+  // Count only pauses after delivered characters. Reserving time for the
+  // whole string would also extend approval waits and stalled actions.
+  typingPause(ms) {
+    if (this.turn?.pending) this.turn.pacing += ms;
+  }
   deadline(turn) {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      if (this.turn === turn)
-        this.fail("Gemini Live timed out. Start again to retry.");
-    }, 30000);
+    turn.pacing = 0;
+    const expire = () => {
+      if (this.turn !== turn) return;
+      if (turn.pacing) {
+        this.timer = setTimeout(expire, turn.pacing);
+        turn.pacing = 0;
+        return;
+      }
+      this.fail("Gemini Live timed out. Start again to retry.");
+    };
+    this.timer = setTimeout(expire, 30000);
   }
   async ask(text) {
     const turn = this.begin();
