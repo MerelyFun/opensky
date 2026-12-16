@@ -6,11 +6,52 @@ const {
   watchMovement,
   alignWindowsPointer,
   windowsTyping,
+  typeWindowsText,
   waitForApprovalRelease,
   waitForEnterRelease,
 } = require("../app/input-guard");
 
 const point = (x, y = 0) => ({ x, y });
+
+test("Windows typing paces Unicode code points and checks before each one", async () => {
+  const events = [];
+  const driver = { active: () => 1, type: (c) => events.push(c) };
+  const check = () => events.push("check");
+  const delay = (ms) => events.push(ms);
+  await typeWindowsText("A中\n", driver, check, delay);
+  assert.deepEqual(events, [
+    "check",
+    "A",
+    15,
+    "check",
+    "中",
+    15,
+    "check",
+    "\n",
+    15,
+  ]);
+  events.length = 0;
+  await typeWindowsText("🚀B", driver, check, delay);
+  assert.deepEqual(events, ["check", "🚀", 60, "check", "B", 60]);
+});
+
+test("Windows typing stops before sending text to a different window", async () => {
+  let target = 1;
+  const typed = [];
+  await assert.rejects(
+    typeWindowsText(
+      "ab",
+      { active: () => target, type: (c) => typed.push(c) },
+      () => {},
+      async () => {
+        await new Promise(setImmediate);
+        target++;
+      },
+    ),
+    /You took control/,
+  );
+  assert.deepEqual(typed, ["a"]);
+});
 
 test("Windows gamepad state cannot masquerade as typing or mask real keys", () => {
   const held = new Set();
